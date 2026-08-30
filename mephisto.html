@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"/>
+<meta name="theme-color" content="#070605"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<title>MEPHISTO — a Gothic Rapier Duel</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{
+    margin:0;
+    padding:0;
+    height:100%;
+    height:100dvh;
+    background:#070605;
+    overflow:hidden;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    user-select:none;
+    -webkit-user-select:none;
+    -webkit-touch-callout:none;
+    overscroll-behavior:none;
+    touch-action:none;
+    padding-top:env(safe-area-inset-top);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  #container{
+    position:relative;
+    width:100vw;
+    height:100%;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    overflow:hidden;
+  }
+  canvas#c{
+    max-width:100vw;
+    max-height:100%;
+    aspect-ratio:720/1080;
+    object-fit:contain;
+    touch-action:none;
+    cursor:pointer;
+    box-shadow:0 0 90px rgba(0,0,0,.95), 0 0 35px rgba(255,255,255,.05);
+  }
+  .mute-btn{
+    position:absolute;
+    top:max(12px,env(safe-area-inset-top));
+    right:max(12px,env(safe-area-inset-right));
+    background:rgba(12,10,8,0.9);
+    border:1px solid rgba(253,251,247,0.35);
+    color:#fdfbf7;
+    padding:8px 14px;
+    border-radius:4px;
+    font-family:Georgia,"Times New Roman",serif;
+    font-size:11px;
+    letter-spacing:0.12em;
+    cursor:pointer;
+    z-index:10;
+    touch-action:manipulation;
+  }
+  .mute-btn:active{
+    background:rgba(40,35,28,0.95);
+    transform:scale(0.96);
+  }
+</style>
+</head>
+<body>
+<div id="container">
+  <button class="mute-btn" id="muteBtn" aria-label="Toggle Sound">🔊 HARP & BLADE</button>
+  <canvas id="c"></canvas>
+</div>
+
+<script>
+"use strict";
+/* ============================================================
+   MEPHISTO — a Gothic Rapier Duel
+   After the Decadent pen-and-ink illustrations of Harry Clarke
+   for Goethe’s Faust (1925).
+   Cross blades in the Stygian dark:
+   - TAP: Needle Thrust / Riposte
+   - SWIPE RIGHT: Deep Lunge
+   - SWIPE UP / HOLD: Parry (Deflect incoming steel)
+   - SWIPE LEFT/DOWN: Volte / Sidestep Dodge
+   ============================================================ */
+
+function rRect(c,x,y,w,h,r){
+  r=Math.min(r||4,w/2,h/2);
+  c.beginPath();
+  c.moveTo(x+r,y);c.lineTo(x+w-r,y);c.arcTo(x+w,y,x+w,y+r,r);
+  c.lineTo(x+w,y+h-r);c.arcTo(x+w,y+h,x+w-r,y+h,r);
+  c.lineTo(x+r,y+h);c.arcTo(x,y+h,x,y+h-r,r);
+  c.lineTo(x,y+r);c.arcTo(x,y,x+r,y,r);
+  c.closePath();
+}
+
+const rnd2=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,u)=>a+(b-a)*u;
+const dist=(x1,y1,x2,y2)=>Math.hypot(x2-x1,y2-y1);
+
+const W=720,H=1080,TAU=Math.PI*2,CX=360,CY=540;
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let DPR=Math.min(2,window.devicePixelRatio||1);
+
+function resize(){
+  DPR=Math.min(2,window.devicePixelRatio||1);
+  const s=Math.min(window.innerWidth/W,window.innerHeight/H);
+  cv.style.width=(W*s)+'px';cv.style.height=(H*s)+'px';
+  cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+addEventListener('resize',resize);
+if(window.visualViewport)window.visualViewport.addEventListener('resize',resize);
+resize();
+
+/* ---------- seed & PRNG ---------- */
+function xmur3(str){
+  let h=1779033703^str.length;
+  for(let i=0;i<str.length;i++){h=Math.imul(h^str.charCodeAt(i),3432918353);h=h<<13|h>>>19;}
+  return function(){h=Math.imul(h^(h>>>16),2246822507);h=Math.imul(h^(h>>>13),3266489909);
+    return (h^=h>>>16)>>>0;};
+}
+function mulberry32(a){
+  return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);
+    t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
+}
+
+let seedStr=(function(){try{return new URLSearchParams(location.search).get("seed")}catch(e){return null;}})()||new Date().toISOString().slice(0,10);
+let pendingSeed=null;
+let rng=mulberry32(xmur3(seedStr)());
+
+function emit(type,extra){
+  try{
+    const m=Object.assign({type:'webcade:'+type,seed:seedStr},extra||{});
+    if(window.parent&&window.parent!==window)window.parent.postMessage(m,"*");
+    dispatchEvent(new CustomEvent("webcade:"+type,{detail:m}));
+  }catch(_){}
+}
+
+addEventListener("message",e=>{
+  const d=e&&e.data;if(!d||d.type!=="webcade:seed"||!d.seed)return;
+  const s=String(d.seed).slice(0,64);
+  if(scene==='play'){pendingSeed=s;}
+  else{seedStr=s;rng=mulberry32(xmur3(seedStr)());}
+});
+
+function buzz(ms){try{if(typeof navigator!=="undefined"&&navigator.vibrate)navigator.vibrate(ms);}catch(_){}}
+
+/* ---------- audio synthesis (metallic steel clashes & Gothic harp) ---------- */
+let actx=null,muted=false;
+function A(){
+  if(!actx){try{actx=new(window.AudioContext||window.webkitAudioContext)();}catch(_){}}
+  if(actx&&actx.state==='suspended')actx.resume();
+  return actx;
+}
+function snd(f,d,type='sine',v=.15,slide=0){
+  if(muted)return;const a=A();if(!a)return;
+  try{
+    const t0=a.currentTime,o=a.createOscillator(),g=a.createGain();
+    o.type=type;o.frequency.setValueAtTime(f,t0);
+    if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+slide),t0+d);
+    g.gain.setValueAtTime(v,t0);g.gain.exponentialRampToValueAtTime(0.0001,t0+d);
+    o.connect(g).connect(a.destination);o.start(t0);o.stop(t0+d);
+  }catch(_){}
+}
+function clashS(f=1800,v=.25){
+  if(muted)return;const a=A();if(!a)return;
+  try{
+    const t0=a.currentTime;
+    [1, 1.48, 2.12, 3.8].forEach((mul,idx)=>{
+      const o=a.createOscillator(),g=a.createGain();
+      o.type='triangle';o.frequency.setValueAtTime(f*mul,t0);
+      o.frequency.exponentialRampToValueAtTime(300,t0+0.12);
+      g.gain.setValueAtTime(v/(idx+1),t0);
+      g.gain.exponentialRampToValueAtTime(0.0001,t0+0.18/(idx+1));
+      o.connect(g).connect(a.destination);
+      o.start(t0);o.stop(t0+0.2);
+    });
+  }catch(_){}
+}
+function whooshS(f=400,slide=-240){
+  if(muted)return;const a=A();if(!a)return;
+  try{
+    const t0=a.currentTime,o=a.createOscillator(),g=a.createGain();
+    o.type='sine';o.frequency.setValueAtTime(f,t0);
+    o.frequency.exponentialRampToValueAtTime(Math.max(40,f+slide),t0+.14);
+    g.gain.setValueAtTime(.15,t0);g.gain.exponentialRampToValueAtTime(0.0001,t0+.14);
+    o.connect(g).connect(a.destination);o.start(t0);o.stop(t0+.15);
+  }catch(_){}
+}
+function gothicBell(f=110,v=.25){
+  if(muted)return;const a=A();if(!a)return;
+  try{
+    const t0=a.currentTime,o=a.createOscillator(),g=a.createGain();
+    o.type='sawtooth';o.frequency.setValueAtTime(f,t0);
+    g.gain.setValueAtTime(v,t0);g.gain.exponentialRampToValueAtTime(0.0001,t0+1.8);
+    o.connect(g).connect(a.destination);o.start(t0);o.stop(t0+1.9);
+  }catch(_){}
+}
+
+const muteBtn=document.getElementById('muteBtn');
+function toggleMute(e){
+  if(e){e.preventDefault();e.stopPropagation();}
+  A();muted=!muted;
+  muteBtn.textContent=muted?'🔇 MUTED':'🔊 HARP & BLADE';
+}
+muteBtn.addEventListener('pointerdown',toggleMute);
+
+/* ---------- palette (stark Harry Clarke monochrome) ---------- */
+const BG='#070605',WHITE='#fdfbf7',INK='#0a0806',LACE='#e8e3d8',RED='#b81c1c',GOLD='#d4af37';
+
+/* ---------- duel state ---------- */
+let scene='title'; // title, play, over
+let time=0,last=0,score=0,best=0,newBest=false;
+let stages=0,duelsWon=0,combo=0,mult=1;
+let shake=0,flash=0,hitStop=0;
+let startT=0,overT=0;
+try{best=+localStorage.getItem('mephisto_best')||0;}catch(_){}
+
+/* Fencing Stances & Characters */
+const Player={
+  x:220,baseX:220,y:720,
+  state:'idle', // idle, thrust, lunge, parry, dodge, hit, dead
+  stateT:0,
+  hp:3,maxHp:3,
+  invuln:0,
+  bladeTipX:340,bladeTipY:670,
+  parryWindow:0,
+  riposteReady:false
+};
+
+const ENEMY_ROSTER=[
+  {name:'The Bravo',sub:'Shadow of Valentine',hp:3,speed:1.0,reach:180,aggr:1.2,style:'thrust'},
+  {name:'The Inquisitor',sub:'Grand Vicar of the Veil',hp:4,speed:1.15,reach:210,aggr:1.4,style:'feint'},
+  {name:'The Sorcerer',sub:'Pact-Bearer of the Coven',hp:5,speed:1.3,reach:220,aggr:1.6,style:'whirl'},
+  {name:'Mephistopheles',sub:'The Prince of Shadows',hp:7,speed:1.55,reach:250,aggr:1.9,style:'mephisto'}
+];
+
+let curEnemyIdx=0;
+const Enemy={
+  x:500,baseX:500,y:720,
+  state:'idle', // idle, windup, attack, recover, parried, hit, dead
+  stateT:0,
+  windupT:0,
+  attackType:'thrust', // thrust, lunge, heavy
+  hp:3,maxHp:3,
+  bladeTipX:380,bladeTipY:670,
+  telegraphTimer:1.2,
+  eyeGlint:0,
+  defenses:0
+};
+
+const sparks=[];
+const bloodInk=[];
+const floats=[];
+
+function addFloat(x,y,t,col=WHITE,sz=22){
+  floats.push({x,y,t,col,sz,life:1.5,max:1.5});
+}
+
+function spawnClashSparks(x,y,col=WHITE,n=16,spd=260){
+  for(let i=0;i<n;i++){
+    const a=rnd2(0,TAU),s=rnd2(60,spd);
+    sparks.push({
+      x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,
+      life:rnd2(.25,.6),max:.6,sz:rnd2(1.5,4),col
+    });
+  }
+}
+
+function spawnInkSplatter(x,y,n=20){
+  for(let i=0;i<n;i++){
+    const a=rnd2(-0.8,0.8)+Math.PI; // back spray
+    const s=rnd2(80,340);
+    bloodInk.push({
+      x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,
+      life:rnd2(.4,.9),max:.9,sz:rnd2(2,6)
+    });
+  }
+}
+
+/* ---------- game flow ---------- */
+function initEnemy(idx){
+  const template=ENEMY_ROSTER[Math.min(ENEMY_ROSTER.length-1,idx)];
+  Enemy.name=template.name;
+  Enemy.sub=template.sub;
+  Enemy.maxHp=template.hp+(idx>3?(idx-3)*2:0);
+  Enemy.hp=Enemy.maxHp;
+  Enemy.speed=template.speed+idx*0.05;
+  Enemy.reach=template.reach;
+  Enemy.state='idle';
+  Enemy.stateT=0;
+  Enemy.telegraphTimer=rnd2(1.2,2.0)/Enemy.speed;
+  Enemy.x=500;
+}
+
+function startRun(){
+  if(pendingSeed){
+    seedStr=pendingSeed;
+    rng=mulberry32(xmur3(seedStr)());
+    pendingSeed=null;
+  }
+  score=0;stages=0;duelsWon=0;combo=0;mult=1;
+  Player.hp=Player.maxHp;
+  Player.state='idle';Player.invuln=0;
+  Player.x=Player.baseX;
+  curEnemyIdx=0;
+  initEnemy(curEnemyIdx);
+
+  sparks.length=0;bloodInk.length=0;floats.length=0;
+  scene='play';startT=time;
+  emit('start',{score:0,duel:1});
+  gothicBell(110,.25);
+  buzz(20);
+}
+
+function gameOver(){
+  scene='over';overT=time;
+  newBest=score>best;
+  if(newBest){
+    best=score;
+    try{localStorage.setItem('mephisto_best',String(best));}catch(_){}
+  }
+  emit('score',{score,stages,duelsWon,seed:seedStr});
+  gothicBell(75,.35);
+  buzz([120,60,180]);
+}
+
+function winDuel(){
+  duelsWon++;
+  stages++;
+  score+=1000*mult;
+  mult=Math.min(8,mult+1);
+  shake=16;flash=0.8;
+  gothicBell(165,.28);
+  addFloat(CX,CY-120,'EN GARDE! '+Enemy.name.toUpperCase()+' FALLEN! +1000',GOLD,26);
+  emit('stage',{stages,duelsWon,enemy:Enemy.name,score,mult});
+  buzz([60,30,80]);
+
+  setTimeout(()=>{
+    if(scene!=='play')return;
+    curEnemyIdx++;
+    initEnemy(curEnemyIdx);
+    addFloat(CX,CY-100,'DUEL '+(duelsWon+1)+' — '+Enemy.name,WHITE,24);
+  },1600);
+}
+
+/* ---------- combat actions ---------- */
+function doPlayerThrust(){
+  if(Player.state==='lunge'||Player.state==='hit'||Player.state==='dead')return;
+  Player.state='thrust';
+  Player.stateT=0.22;
+  whooshS(600,-300);
+  buzz(15);
+
+  // Check strike range
+  const strikeRange=190+(Player.riposteReady?60:0);
+  const targetDist=Enemy.x-Player.x;
+  if(targetDist<strikeRange&&Enemy.state!=='dead'&&Enemy.state!=='parried_block'){
+    if(Enemy.state==='recover'||Enemy.state==='windup'||Player.riposteReady){
+      // CLEAN PIERCING HIT!
+      Enemy.hp-=(Player.riposteReady?2:1);
+      score+=(Player.riposteReady?400:200)*mult;
+      combo++;
+      shake=Player.riposteReady?14:8;
+      hitStop=Player.riposteReady?0.14:0.06;
+      clashS(Player.riposteReady?2400:1900,.3);
+      spawnInkSplatter(Enemy.x-20,Enemy.y-60,Player.riposteReady?28:16);
+      addFloat(Enemy.x,Enemy.y-100,Player.riposteReady?'★ COUP DE GRÂCE! +'+(400*mult):'TOUCHÉ! +'+(200*mult),Player.riposteReady?GOLD:WHITE,22);
+      buzz(Player.riposteReady?60:30);
+
+      Player.riposteReady=false;
+      Enemy.state='hit';
+      Enemy.stateT=0.35;
+      Enemy.x+=30;
+
+      if(Enemy.hp<=0){
+        Enemy.state='dead';
+        Enemy.stateT=1.5;
+        winDuel();
+      }
+    }else{
+      // Enemy guards / deflects
+      clashS(1400,.2);
+      spawnClashSparks(Player.x+strikeRange*0.8,Player.y-60,WHITE,10,180);
+      Player.state='idle';
+      Player.stateT=0;
+    }
+  }
+}
+
+function doPlayerLunge(){
+  if(Player.state==='lunge'||Player.state==='hit'||Player.state==='dead')return;
+  Player.state='lunge';
+  Player.stateT=0.36;
+  Player.x=Math.min(Enemy.x-80,Player.x+130);
+  whooshS(450,-260);
+  buzz(25);
+
+  // Deep Lunge hit check
+  const targetDist=Enemy.x-Player.x;
+  if(targetDist<240&&Enemy.state!=='dead'){
+    Enemy.hp-=1;
+    score+=250*mult;
+    combo++;
+    shake=10;hitStop=0.08;
+    clashS(2100,.28);
+    spawnInkSplatter(Enemy.x-10,Enemy.y-60,20);
+    addFloat(Enemy.x,Enemy.y-100,'STOCCHETTA! +'+(250*mult),WHITE,22);
+    buzz(40);
+
+    Enemy.state='hit';
+    Enemy.stateT=0.38;
+    Enemy.x+=50;
+
+    if(Enemy.hp<=0){
+      Enemy.state='dead';
+      Enemy.stateT=1.5;
+      winDuel();
+    }
+  }
+}
+
+function doPlayerParry(){
+  if(Player.state==='hit'||Player.state==='dead')return;
+  Player.state='parry';
+  Player.stateT=0.32;
+  Player.parryWindow=0.28;
+  whooshS(700,200);
+  buzz(15);
+}
+
+function doPlayerDodge(){
+  if(Player.state==='hit'||Player.state==='dead')return;
+  Player.state='dodge';
+  Player.stateT=0.32;
+  Player.x=Math.max(100,Player.x-90);
+  whooshS(300,-150);
+  buzz(15);
+}
+
+/* ---------- input touch gestures ---------- */
+let touchStartX=0,touchStartY=0,touchStartTime=0;
+
+cv.addEventListener('pointerdown',e=>{
+  e.preventDefault();A();
+  const r=cv.getBoundingClientRect();
+  touchStartX=(e.clientX-r.left)/r.width*W;
+  touchStartY=(e.clientY-r.top)/r.height*H;
+  touchStartTime=time;
+
+  if(scene==='title'){if(time-startT>.2)startRun();return;}
+  if(scene==='over'){if(time-overT>.8)startRun();return;}
+});
+
+cv.addEventListener('pointerup',e=>{
+  if(scene!=='play')return;
+  const r=cv.getBoundingClientRect();
+  const endX=(e.clientX-r.left)/r.width*W;
+  const endY=(e.clientY-r.top)/r.height*H;
+  const dx=endX-touchStartX,dy=endY-touchStartY;
+  const dur=time-touchStartTime;
+
+  if(Math.hypot(dx,dy)<25&&dur<0.3){
+    // Quick Tap: Needle Thrust
+    doPlayerThrust();
+  }else if(dx>50&&Math.abs(dx)>Math.abs(dy)){
+    // Swipe Right: Deep Lunge
+    doPlayerLunge();
+  }else if(dy<-40&&Math.abs(dy)>Math.abs(dx)){
+    // Swipe Up: Parry blade
+    doPlayerParry();
+  }else if(dx<-40||dy>40){
+    // Swipe Left or Down: Volte / Dodge
+    doPlayerDodge();
+  }
+});
+
+addEventListener('keydown',e=>{
+  if(e.repeat)return;
+  const k=e.key.toLowerCase();
+  if(k==='m')toggleMute(e);
+  if(e.code==='Space'||e.code==='Enter'||k==='j'){
+    e.preventDefault();A();
+    if(scene==='title'&&time-startT>.2)startRun();
+    else if(scene==='over'&&time-overT>.8)startRun();
+    else if(scene==='play')doPlayerThrust();
+  }
+  if(k==='d'||e.key==='ArrowRight'){if(scene==='play')doPlayerLunge();}
+  if(k==='w'||k==='k'||e.key==='ArrowUp'){if(scene==='play')doPlayerParry();}
+  if(k==='s'||k==='a'||e.key==='ArrowDown'||e.key==='ArrowLeft'){if(scene==='play')doPlayerDodge();}
+});
+
+/* ---------- update logic ---------- */
+function update(dt){
+  time+=dt;
+  if(hitStop>0){
+    hitStop-=dt;
+    return;
+  }
+  shake=Math.max(0,shake-dt*18);
+  flash=Math.max(0,flash-dt*3);
+
+  // Sparks & Ink Particles
+  for(let i=sparks.length-1;i>=0;i--){
+    const s=sparks[i];
+    s.life-=dt;
+    s.x+=s.vx*dt;s.y+=s.vy*dt;
+    s.vy+=240*dt;
+    if(s.life<=0)sparks.splice(i,1);
+  }
+  for(let i=bloodInk.length-1;i>=0;i--){
+    const b=bloodInk[i];
+    b.life-=dt;
+    b.x+=b.vx*dt;b.y+=b.vy*dt;
+    b.vy+=380*dt;
+    if(b.life<=0)bloodInk.splice(i,1);
+  }
+  for(let i=floats.length-1;i>=0;i--){
+    const f=floats[i];
+    f.life-=dt;f.y-=34*dt;
+    if(f.life<=0)floats.splice(i,1);
+  }
+
+  if(scene!=='play')return;
+
+  // Player state machine
+  Player.invuln=Math.max(0,Player.invuln-dt);
+  Player.parryWindow=Math.max(0,Player.parryWindow-dt);
+
+  if(Player.stateT>0){
+    Player.stateT-=dt;
+    if(Player.stateT<=0){
+      Player.state='idle';
+    }
+  }else{
+    // Natural return to stance base position
+    Player.x+=(Player.baseX-Player.x)*Math.min(1,dt*8);
+  }
+
+  // Enemy state machine & AI telegraphing
+  if(Enemy.state==='dead')return;
+
+  if(Enemy.state==='hit'||Enemy.state==='recover'){
+    Enemy.stateT-=dt;
+    if(Enemy.stateT<=0){
+      Enemy.state='idle';
+      Enemy.telegraphTimer=rnd2(0.8,1.6)/Enemy.speed;
+    }
+    return;
+  }
+
+  if(Enemy.state==='idle'){
+    // Return to enemy base position
+    Enemy.x+=(Enemy.baseX-Enemy.x)*Math.min(1,dt*6);
+    Enemy.telegraphTimer-=dt;
+    if(Enemy.telegraphTimer<=0){
+      // Begin Attack Windup!
+      Enemy.state='windup';
+      Enemy.windupT=rnd2(0.45,0.7)/Enemy.speed;
+      Enemy.eyeGlint=1;
+      Enemy.attackType=rng()<0.35?'lunge':'thrust';
+      snd(600,.1,'sine',.08,120);
+    }
+  }else if(Enemy.state==='windup'){
+    Enemy.windupT-=dt;
+    Enemy.x=Math.max(Enemy.baseX-30,Enemy.x-40*dt);
+    if(Enemy.windupT<=0){
+      // EXECUTE ATTACK!
+      Enemy.state='attack';
+      Enemy.stateT=0.25;
+      whooshS(500,-350);
+      buzz(20);
+
+      const lungeDist=Enemy.attackType==='lunge'?180:120;
+      Enemy.x-=lungeDist;
+
+      // Check if Player Parried or Dodged!
+      const inRange=Math.abs(Enemy.x-Player.x)<(Enemy.reach);
+      if(inRange){
+        if(Player.state==='parry'&&Player.parryWindow>0){
+          // PERFECT PARRY!
+          clashS(2600,.35);
+          shake=16;hitStop=0.12;flash=0.6;
+          spawnClashSparks((Player.x+Enemy.x)/2,Player.y-60,GOLD,24,320);
+          addFloat(Player.x,Player.y-100,'PARRIED! RIPOSTE READY!',GOLD,24);
+          buzz([30,30,60]);
+
+          Enemy.state='recover';
+          Enemy.stateT=0.6; // Stunned & open for riposte!
+          Enemy.x+=60;
+          Player.riposteReady=true;
+        }else if(Player.state==='dodge'){
+          // DODGED!
+          addFloat(Player.x,Player.y-80,'VOLTE! DODGED',WHITE,18);
+          Enemy.state='recover';
+          Enemy.stateT=0.35;
+        }else if(Player.invuln<=0){
+          // PLAYER HIT!
+          Player.hp--;
+          Player.invuln=1.5;
+          Player.state='hit';
+          Player.stateT=0.35;
+          shake=16;flash=0.8;
+          clashS(1200,.3);
+          spawnInkSplatter(Player.x+20,Player.y-60,22);
+          addFloat(Player.x,Player.y-100,'TRANSFIXED! -1 HP',RED,24);
+          buzz([90,40,100]);
+
+          Enemy.state='recover';
+          Enemy.stateT=0.4;
+          combo=0;
+
+          if(Player.hp<=0){
+            Player.state='dead';
+            gameOver();
+          }
+        }
+      }
+    }
+  }else if(Enemy.state==='attack'){
+    Enemy.stateT-=dt;
+    if(Enemy.stateT<=0){
+      Enemy.state='recover';
+      Enemy.stateT=0.35/Enemy.speed;
+    }
+  }
+}
+
+/* ---------- rendering (Harry Clarke Pen-and-Ink) ---------- */
+function drawGothicStage(){
+  // Jet black void background
+  ctx.fillStyle=BG;
+  ctx.fillRect(0,0,W,H);
+
+  // Intricate Harry Clarke Border filigree & stippled arches
+  ctx.strokeStyle=WHITE;ctx.lineWidth=2;
+  ctx.strokeRect(18,18,W-36,H-36);
+  ctx.lineWidth=0.8;
+  ctx.strokeRect(24,24,W-48,H-48);
+
+  // Corner checkerboard lozenges
+  const sz=18;
+  for(let c=0;c<4;c++){
+    const cx0=(c%2===0)?28:W-28-sz*2;
+    const cy0=(c<2)?28:H-28-sz*2;
+    for(let i=0;i<2;i++){
+      for(let j=0;j<2;j++){
+        if((i+j)%2===0){
+          ctx.fillStyle=WHITE;
+          ctx.fillRect(cx0+i*sz,cy0+j*sz,sz,sz);
+        }
+      }
+    }
+  }
+
+  // Dueling floor line with delicate stippling dots
+  ctx.strokeStyle='rgba(253,251,247,0.4)';ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.moveTo(30,760);ctx.lineTo(W-30,760);ctx.stroke();
+
+  // Floating stipple constellation dust
+  ctx.fillStyle='rgba(253,251,247,0.25)';
+  for(let i=0;i<28;i++){
+    const sx=(i*67)% (W-80)+40;
+    const sy=(i*93)% (H-200)+80;
+    ctx.fillRect(sx,sy,1.6,1.6);
+  }
+
+  // Harry Clarke Signature Box in bottom right
+  ctx.strokeStyle=WHITE;ctx.lineWidth=1;
+  ctx.strokeRect(W-116,H-48,82,18);
+  ctx.fillStyle=WHITE;
+  ctx.font='bold 9px Georgia,serif';
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText('HARRY CLARKE',W-75,H-39);
+}
+
+function drawHarryClarkeFencer(p,isPlayer){
+  ctx.save();
+  ctx.translate(p.x,p.y);
+
+  if(!isPlayer){
+    ctx.scale(-1,1); // Enemy faces left
+  }
+
+  const animBob=Math.sin(time*7)*3;
+  const isLunge=p.state==='lunge';
+  const isParry=p.state==='parry';
+  const isHit=p.state==='hit';
+  const isDead=p.state==='dead';
+
+  // Legs & Tasselled Garters (Elongated Decadent style)
+  ctx.strokeStyle=WHITE;ctx.lineWidth=2.5;ctx.fillStyle=INK;
+  const legSpread=isLunge?65:25;
+
+  // Back Leg
+  ctx.beginPath();
+  ctx.moveTo(-10,-40);
+  ctx.lineTo(-24-legSpread,-10);
+  ctx.lineTo(-30-legSpread,40);
+  ctx.stroke();
+  // Front Leg
+  ctx.beginPath();
+  ctx.moveTo(10,-40);
+  ctx.lineTo(24+legSpread*0.6,-10);
+  ctx.lineTo(30+legSpread*0.6,40);
+  ctx.stroke();
+
+  // Tassels at the knee & ankle (Authentic Harry Clarke stippled tassels)
+  ctx.fillStyle=WHITE;
+  [-24-legSpread, 24+legSpread*0.6].forEach(kx=>{
+    for(let t=0;t<6;t++){
+      ctx.beginPath();ctx.moveTo(kx,-10);ctx.lineTo(kx-6+t*2.4,4);ctx.stroke();
+    }
+  });
+
+  // Buckled Shoes
+  ctx.fillStyle=WHITE;
+  ctx.fillRect(-36-legSpread,36,18,6);
+  ctx.fillRect(24+legSpread*0.6,36,18,6);
+
+  // Checkered Doublet & Waist Ruff
+  const bodyY=-80+animBob;
+  ctx.fillStyle=WHITE;ctx.strokeStyle=WHITE;ctx.lineWidth=2;
+
+  // Harlequin / Checkered doublet torso pattern
+  const tw=42,th=56;
+  ctx.strokeRect(-tw/2,bodyY,tw,th);
+  const rows=4,cols=3;
+  for(let r=0;r<rows;r++){
+    for(let c=0;c<cols;c++){
+      if((r+c)%2===0){
+        ctx.fillStyle=WHITE;
+        ctx.fillRect(-tw/2+c*(tw/cols),bodyY+r*(th/rows),tw/cols,th/rows);
+      }
+    }
+  }
+
+  // Checkered shoulder epaulettes
+  ctx.fillStyle=WHITE;
+  ctx.fillRect(-tw/2-8,bodyY-4,12,8);
+  ctx.fillRect(tw/2-4,bodyY-4,12,8);
+
+  // Slender Head, Goatee & Piercing Eyes
+  const headY=bodyY-36;
+  ctx.fillStyle=WHITE;ctx.strokeStyle=WHITE;ctx.lineWidth=1.6;
+  // Face profile
+  ctx.beginPath();
+  ctx.moveTo(-6,headY);
+  ctx.lineTo(12,headY+4);
+  ctx.lineTo(18,headY+16); // nose
+  ctx.lineTo(8,headY+24);
+  ctx.lineTo(14,headY+36); // pointed goatee beard
+  ctx.lineTo(-4,headY+28);
+  ctx.closePath();ctx.fill();ctx.stroke();
+
+  // Sharp dark eye
+  ctx.fillStyle=INK;
+  ctx.beginPath();ctx.ellipse(6,headY+12,2.4,4,0.3,0,TAU);ctx.fill();
+  // Spindly arched brow
+  ctx.strokeStyle=INK;ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.moveTo(2,headY+8);ctx.lineTo(12,headY+6);ctx.stroke();
+
+  // Rapier & Needle Blade
+  ctx.save();
+  ctx.translate(14,bodyY+16);
+
+  let bladeAngle=0;
+  if(isParry)bladeAngle=-Math.PI*0.38; // Upright parry angle
+  else if(isLunge)bladeAngle=Math.PI*0.02; // Straight needle lunge
+  else if(isHit||isDead)bladeAngle=Math.PI*0.35; // Dropped blade
+  else bladeAngle=-Math.PI*0.06+Math.sin(time*6)*0.04;
+
+  ctx.rotate(bladeAngle);
+
+  // Basket Guard (intricate wire loop hilt)
+  ctx.strokeStyle=WHITE;ctx.lineWidth=2;
+  ctx.beginPath();ctx.arc(0,0,12,0,TAU);ctx.stroke();
+  ctx.beginPath();ctx.ellipse(0,0,16,8,0.4,0,TAU);ctx.stroke();
+
+  // Gleaming Needle Rapier Blade
+  const bladeLen=isLunge?240:190;
+  ctx.strokeStyle='#ffffff';ctx.lineWidth=2.2;
+  ctx.shadowColor=WHITE;ctx.shadowBlur=8;
+  ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(bladeLen,0);ctx.stroke();
+  ctx.shadowBlur=0;
+
+  // Blade tip point
+  ctx.fillStyle='#ffffff';
+  ctx.beginPath();ctx.arc(bladeLen,0,2.5,0,TAU);ctx.fill();
+
+  ctx.restore(); // Rapier
+
+  ctx.restore(); // Fencer
+}
+
+function drawHarryClarkeEnemy(e){
+  ctx.save();
+  ctx.translate(e.x,e.y);
+  ctx.scale(-1,1); // Facing left
+
+  const isWindup=e.state==='windup';
+  const isAttack=e.state==='attack';
+  const isDead=e.state==='dead';
+
+  // Flowing Gothic Mephistophelean Shroud with stippled trailing lines
+  ctx.fillStyle='#0f0d0a';ctx.strokeStyle=WHITE;ctx.lineWidth=2;
+  ctx.beginPath();
+  ctx.moveTo(-18,-110);
+  ctx.lineTo(24,-100);
+  ctx.lineTo(34,-20);
+  ctx.lineTo(28,42);
+  ctx.lineTo(-24,42);
+  ctx.closePath();ctx.fill();ctx.stroke();
+
+  // Fine stippled vertical trailing veil lines (Harry Clarke signature style)
+  ctx.strokeStyle='rgba(253,251,247,0.65)';ctx.lineWidth=1.2;
+  for(let vx=-18;vx<=24;vx+=6){
+    ctx.beginPath();
+    ctx.moveTo(vx,-20);
+    ctx.lineTo(vx,42+((vx*17)%20));
+    ctx.stroke();
+  }
+
+  // Checkered cowl / collar
+  ctx.fillStyle=WHITE;
+  for(let c=0;c<3;c++){
+    ctx.fillRect(-12+c*10,-116,8,8);
+  }
+
+  // Sinister Head with Turban / Cowl & Mephisto Horned Brows
+  ctx.fillStyle=WHITE;ctx.strokeStyle=WHITE;ctx.lineWidth=1.6;
+  ctx.beginPath();
+  ctx.moveTo(-10,-120);
+  ctx.lineTo(14,-116);
+  ctx.lineTo(22,-100); // hooked nose
+  ctx.lineTo(8,-90);
+  ctx.lineTo(16,-76); // sharp bearded chin
+  ctx.lineTo(-8,-86);
+  ctx.closePath();ctx.fill();ctx.stroke();
+
+  // Sinister Piercing Glowing Eye
+  ctx.fillStyle=isWindup?RED:INK;
+  ctx.beginPath();ctx.ellipse(10,-104,3,5,0.2,0,TAU);ctx.fill();
+  if(isWindup){
+    ctx.fillStyle=WHITE;
+    ctx.beginPath();ctx.arc(10,-104,1.8,0,TAU);ctx.fill();
+  }
+
+  // Skeletal Clawed Hand & Rapier
+  ctx.save();
+  ctx.translate(16,-70);
+  const swordAngle=isAttack?0.02:(isWindup?-0.45:(-0.1+Math.sin(time*6)*0.05));
+  ctx.rotate(swordAngle);
+
+  // Skeletal fingers grasping hilt
+  ctx.strokeStyle=WHITE;ctx.lineWidth=1.8;
+  for(let f=0;f<4;f++){
+    ctx.beginPath();ctx.moveTo(-4+f*3,-4);ctx.lineTo(2+f*3,4);ctx.stroke();
+  }
+
+  // Piercing Rapier
+  const bLen=isAttack?e.reach:180;
+  ctx.strokeStyle='#ffffff';ctx.lineWidth=2.2;
+  ctx.shadowColor=isWindup?RED:WHITE;ctx.shadowBlur=isWindup?14:6;
+  ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(bLen,0);ctx.stroke();
+  ctx.shadowBlur=0;
+
+  ctx.restore(); // Sword
+  ctx.restore(); // Enemy
+}
+
+function drawHUD(){
+  // Top Banner
+  ctx.fillStyle='rgba(7,6,5,0.92)';
+  ctx.strokeStyle=WHITE;ctx.lineWidth=1.5;
+  rRect(ctx,24,18,220,64,4);ctx.fill();ctx.stroke();
+
+  ctx.fillStyle=WHITE;ctx.textAlign='left';ctx.textBaseline='alphabetic';
+  ctx.font='bold 24px Georgia,serif';
+  ctx.fillText('SCORE '+score,38,48);
+  ctx.font='bold 12px Georgia,serif';
+  ctx.fillStyle=GOLD;
+  ctx.fillText('DUEL '+(duelsWon+1)+' · PACT ×'+mult,38,68);
+
+  // Player Health Swords / Hearts
+  ctx.fillStyle='rgba(7,6,5,0.92)';
+  ctx.strokeStyle=WHITE;ctx.lineWidth=1.5;
+  rRect(ctx,W-200,18,100,42,4);ctx.fill();ctx.stroke();
+  for(let i=0;i<Player.maxHp;i++){
+    ctx.fillStyle=i<Player.hp?RED:'#332d24';
+    ctx.beginPath();
+    ctx.arc(W-175+i*26,39,8,0,TAU);
+    ctx.fill();
+    ctx.strokeStyle=WHITE;ctx.lineWidth=1;
+    ctx.stroke();
+  }
+
+  // Enemy Health Bar
+  if(Enemy.state!=='dead'){
+    const ebw=160,ebh=10;
+    const ebx=W-24-ebw,eby=74;
+    ctx.fillStyle='#1f1b14';ctx.strokeStyle=WHITE;ctx.lineWidth=1;
+    ctx.fillRect(ebx,eby,ebw,ebh);ctx.strokeRect(ebx,eby,ebw,ebh);
+    const fillRatio=Math.max(0,Enemy.hp/Enemy.maxHp);
+    ctx.fillStyle=RED;
+    ctx.fillRect(ebx,eby,ebw*fillRatio,ebh);
+    ctx.font='11px Georgia,serif';ctx.fillStyle=WHITE;ctx.textAlign='right';
+    ctx.fillText(Enemy.name.toUpperCase(),W-24,eby-4);
+  }
+}
+
+function drawTitleScreen(){
+  ctx.fillStyle='rgba(7,6,5,0.78)';
+  ctx.fillRect(0,0,W,H);
+
+  // Intricate Harry Clarke Gothic Plaque
+  ctx.fillStyle=BG;
+  ctx.strokeStyle=WHITE;ctx.lineWidth=2.5;
+  rRect(ctx,44,160,W-88,720,6);ctx.fill();ctx.stroke();
+  ctx.lineWidth=1;ctx.strokeRect(52,168,W-104,704);
+
+  ctx.fillStyle=WHITE;ctx.textAlign='center';ctx.textBaseline='alphabetic';
+  ctx.font='bold 44px Georgia,serif';
+  ctx.fillText('M E P H I S T O',W/2,240);
+
+  ctx.font='italic 17px Georgia,serif';
+  ctx.fillText('A Gothic Rapier Duel — after Harry Clarke (1925)',W/2,274);
+
+  ctx.strokeStyle='rgba(253,251,247,0.4)';ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(120,296);ctx.lineTo(W-120,296);ctx.stroke();
+
+  // Fencing Stances preview
+  ctx.font='bold 16px Georgia,serif';ctx.fillStyle=GOLD;
+  ctx.fillText('THE FOUR NOBLE ARTS OF THE BLADE',W/2,336);
+
+  const arts=[
+    '• TAP : Needle Thrust & Swift Riposte',
+    '• SWIPE RIGHT : Deep Athletic Lunge',
+    '• SWIPE UP / HOLD : Parry (Deflects blade with sparks)',
+    '• SWIPE LEFT/DOWN : Volte (Sidestep dodge)'
+  ];
+  ctx.fillStyle=WHITE;ctx.font='15px Georgia,serif';
+  arts.forEach((art,i)=>ctx.fillText(art,W/2,380+i*34));
+
+  ctx.strokeStyle='rgba(253,251,247,0.4)';ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(120,530);ctx.lineTo(W-120,530);ctx.stroke();
+
+  ctx.font='italic 15px Georgia,serif';ctx.fillStyle='rgba(253,251,247,0.85)';
+  ctx.fillText('“Parry when the demon’s eye glints red,”',W/2,572);
+  ctx.fillText('“and strike true to claim the Coup de Grâce.”',W/2,596);
+
+  ctx.font='13px Georgia,serif';ctx.fillStyle='rgba(253,251,247,0.7)';
+  ctx.fillText('BOARD SEED · '+seedStr+(pendingSeed?' (duel seed queued)':''),W/2,670);
+  ctx.font='bold 16px Georgia,serif';
+  ctx.fillText('BEST DUEL SCORE · '+best,W/2,700);
+
+  if(Math.sin(time*4)>-0.3){
+    ctx.font='bold 22px Georgia,serif';ctx.fillStyle=RED;
+    ctx.fillText('CROSS BLADES — TAP TO DUEL',W/2,770);
+  }
+}
+
+function drawGameOverScreen(){
+  ctx.fillStyle='rgba(7,6,5,0.88)';
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle=BG;
+  ctx.strokeStyle=WHITE;ctx.lineWidth=2.5;
+  rRect(ctx,50,220,W-100,600,6);ctx.fill();ctx.stroke();
+  ctx.lineWidth=1;ctx.strokeRect(58,228,W-116,584);
+
+  ctx.fillStyle=WHITE;ctx.textAlign='center';ctx.textBaseline='alphabetic';
+  ctx.font='bold 38px Georgia,serif';
+  ctx.fillText('THE SOUL CLAIMED',W/2,300);
+
+  ctx.font='italic 16px Georgia,serif';ctx.fillStyle='rgba(253,251,247,0.8)';
+  ctx.fillText('Transfixed upon Mephisto’s steel...',W/2,336);
+
+  ctx.font='bold 64px Georgia,serif';ctx.fillStyle=GOLD;
+  ctx.fillText(score,W/2,430);
+  ctx.font='16px Georgia,serif';ctx.fillStyle=WHITE;
+  ctx.fillText('FINAL SCORE',W/2,460);
+
+  ctx.font='bold 18px Georgia,serif';ctx.fillStyle=RED;
+  ctx.fillText('DUELISTS VANQUISHED · '+duelsWon,W/2,510);
+  ctx.fillText('STAGES CONQUERED · '+stages,W/2,540);
+
+  ctx.font='bold 16px Georgia,serif';ctx.fillStyle=WHITE;
+  ctx.fillText(newBest?'★ NEW ALL-TIME RECORD! ★':'BEST SCORE · '+best,W/2,590);
+
+  if(time-overT>0.8&&Math.sin(time*4)>-0.3){
+    ctx.font='bold 22px Georgia,serif';ctx.fillStyle=RED;
+    ctx.fillText('TAP TO DUEL AGAIN',W/2,680);
+  }
+}
+
+function render(){
+  ctx.save();
+  if(shake>0)ctx.translate(rnd2(-1,1)*shake,rnd2(-1,1)*shake);
+
+  drawGothicStage();
+  drawHarryClarkeEnemy(Enemy);
+  drawHarryClarkeFencer(Player,true);
+
+  // Sparks & Ink Splatter
+  for(const s of sparks){
+    ctx.fillStyle=s.col;
+    ctx.beginPath();ctx.arc(s.x,s.y,s.sz,0,TAU);ctx.fill();
+  }
+  for(const b of bloodInk){
+    ctx.fillStyle='#0f0b08';ctx.strokeStyle=WHITE;ctx.lineWidth=1;
+    ctx.beginPath();ctx.arc(b.x,b.y,b.sz,0,TAU);ctx.fill();ctx.stroke();
+  }
+
+  // Floating text
+  ctx.textAlign='center';ctx.textBaseline='alphabetic';
+  for(const f of floats){
+    ctx.globalAlpha=clamp(f.life/f.max,0,1);
+    ctx.font='bold '+f.sz+'px Georgia,serif';
+    ctx.strokeStyle='rgba(7,6,5,0.95)';ctx.lineWidth=4;
+    ctx.strokeText(f.t,f.x,f.y);
+    ctx.fillStyle=f.col;
+    ctx.fillText(f.t,f.x,f.y);
+  }
+  ctx.globalAlpha=1;
+
+  ctx.restore();
+
+  // Screen Flash
+  if(flash>0){
+    ctx.fillStyle='rgba(255,255,255,'+(flash*0.6)+')';
+    ctx.fillRect(0,0,W,H);
+  }
+
+  // UI Overlays
+  if(scene==='play')drawHUD();
+  else if(scene==='title')drawTitleScreen();
+  else if(scene==='over')drawGameOverScreen();
+}
+
+/* ---------- main loop ---------- */
+function frame(ts){
+  const dt=Math.min(0.033,(ts-last)/1000||0.016);
+  last=ts;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(ts=>{last=ts;requestAnimationFrame(frame);});
+</script>
+</body>
+</html>
